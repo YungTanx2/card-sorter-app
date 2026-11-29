@@ -196,6 +196,50 @@ window.CardSorterCapture = (function () {
     WAIT_CLEAR: 'wait_clear', STALLED: 'stalled', DONE: 'done',
   };
 
+  // ═══════════════════ FROZEN CAMERA / SCREEN LOCK ═══════════════════
+
+  /** How long to wait for the camera's next frame before calling it frozen. A live stream
+   *  delivers one every ~33 ms; this only needs to be far above that. */
+  const FRESH_FRAME_TIMEOUT_MS = 2000;
+
+  function frozenCamera(why) {
+    const e = new Error('Camera frozen: ' + why + '. Unlock the phone and check the preview is moving');
+    e.code = 'CAMERA_FROZEN';
+    return e;
+  }
+
+  /** true when the video presents a new frame within `ms`, false if it doesn't, null when the
+   *  browser can't tell (no requestVideoFrameCallback) — the caller then relies on its other check. */
+  function waitForFreshFrame(video, ms) {
+    if (typeof video.requestVideoFrameCallback !== 'function') return Promise.resolve(null);
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => { if (!settled) { settled = true; resolve(false); } }, ms);
+      video.requestVideoFrameCallback(() => { if (!settled) { settled = true; clearTimeout(timer); resolve(true); } });
+    });
+  }
+
+  /** Screen wake lock while a run's camera is open, so the phone doesn't auto-lock mid-run. The
+   *  browser drops the lock whenever the page is hidden, so it is re-requested on return. Best
+   *  effort: unsupported or refused just means the frozen-camera check above has to catch it. */
+  let wakeLock = null;
+  let wantWakeLock = false;
+  async function requestWakeLock() {
+    if (!wantWakeLock || wakeLock || !('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
+    try {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } catch (err) {
+      console.warn('[capture] screen wake lock refused:', err.message);
+    }
+  }
+  document.addEventListener('visibilitychange', requestWakeLock);
+  function keepScreenOn(on) {
+    wantWakeLock = on;
+    if (on) { requestWakeLock(); return; }
+    if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  }
+
   class CaptureRig {
     /**
      * @param {object} opts
@@ -303,6 +347,8 @@ window.CardSorterCapture = (function () {
     /** Opens the camera and arms the loop. Throws on camera failure so the caller can render a
      *  mode-appropriate error — getUserMedia needs a secure context (HTTPS or localhost). */
     async start() {
+      keepScreenOn(true);   // a locked phone freezes the camera — see captureNow()
+      this.lastCaptureGray = null;
       this.stream = await navigator.mediaDevices.getUserMedia({ video: VIDEO_CONSTRAINTS, audio: false });
       this.video.srcObject = this.stream;
       await this.video.play();
@@ -319,6 +365,7 @@ window.CardSorterCapture = (function () {
     }
 
     stop() {
+      keepScreenOn(false);
       if (this.loopTimer) { clearInterval(this.loopTimer); this.loopTimer = null; }
       if (this.stream) { this.stream.getTracks().forEach((t) => t.stop()); this.stream = null; }
     }
@@ -487,6 +534,20 @@ window.CardSorterCapture = (function () {
      *  { blob, info } a frame-diff capture would hand to onCapture. */
     async captureNow(meta) {
       this._setState(S.SCANNING);
+      // A camera that stops delivering frames keeps handing back its LAST picture, and every
+      // card after that would be identified as whatever that picture showed. Seen on the rig when
+      // the phone auto-locked: four cards in a row scored identically to 16 decimal places. The
+      // run pages pause on a throw here, with the card still held, and Resume re-photographs it.
+      if (document.visibilityState === 'hidden') throw frozenCamera('the page is in the background — is the phone locked?');
+      const fresh = await waitForFreshFrame(this.video, FRESH_FRAME_TIMEOUT_MS);
+      if (fresh === false) throw frozenCamera('the camera has stopped sending new pictures — is the phone locked?');
+      // Belt and braces, and the only check on a browser without requestVideoFrameCallback: a
+      // live sensor never repeats a picture exactly, so identical to the previous card's = stale.
+      const gray = sampleGrayFromVideo(this.video, this.crop);
+      if (gray && this.lastCaptureGray && meanAbsDiff(gray, this.lastCaptureGray) === 0) {
+        throw frozenCamera("this picture is identical to the last card's");
+      }
+      this.lastCaptureGray = gray;
       return this._encodeCapture(meta || {});
     }
 
@@ -726,9 +787,21 @@ window.CardSorterCapture = (function () {
     return out;
   }
 
-  /** Margin around the card. Generous rather than tight: this is one placement, and cards land a
-   *  little differently (and tilted) each time; the straightener crops to the card anyway. */
+  /** Margin around the card vertically. Cards stop at a consistent height on the platform
+   *  (centre-height sd ~0.02 of the frame), so a modest margin is enough there. */
   const RECOMMEND_MARGIN = 1.12;
+
+  /**
+   * Room left on EACH side of the card for where the next card lands, as a fraction of the card's
+   * own width (so it scales with how far the phone is from the platform). One calibration card
+   * shows one landing; real cards hop sideways. On the AotV runs of 2026-11-26/27 a third of cards
+   * landed ~10% of the frame right of the rest (card ~0.43 of the frame wide). The window this
+   * function used to suggest — the one card plus 12%, zoom 83 — cut those off and a third of the
+   * run came back low-confidence; at zoom 110 it was 6%. 0.25 card widths per side reproduces
+   * 110 for that card. Going much wider costs detail (zoom 125 scored worse than 110), and the
+   * straightener crops to the card anyway, so the extra width is nearly free.
+   */
+  const LANDING_SLACK_X = 0.25;
 
   /**
    * The slider values (captureCropZoomPct, captureCropVPosPct) whose capture window covers `box`
@@ -737,7 +810,7 @@ window.CardSorterCapture = (function () {
    */
   function recommendCrop(box) {
     const warnings = [];
-    let zoom = Math.max(box.width / BASE_CROP_W, box.height / BASE_CROP_H) * RECOMMEND_MARGIN * 100;
+    let zoom = Math.max(box.width * (1 + 2 * LANDING_SLACK_X) / BASE_CROP_W, box.height * RECOMMEND_MARGIN / BASE_CROP_H) * 100;
     if (zoom > 150) warnings.push('The card is bigger than the largest capture window. Move the phone further from the platform.');
     if (zoom < 50) warnings.push('The card is small in frame. Moving the phone closer would give recognition more detail.');
     zoom = Math.round(clamp(zoom, 50, 150));
