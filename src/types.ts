@@ -355,6 +355,22 @@ export interface AppSettings {
    * unstraightened capture; thumbnails keep it too, so the review strip still shows what was shot.
    */
   straightenEnabled: boolean;
+  /**
+   * Which recognizer ranks captures for this game (src/recognize.ts). 'clip' is the original
+   * embedding matcher. 'template' (src/template.ts) correlates tiny high-passed reference images
+   * against the capture; it exists for the Zeta Secret Lair, where it took exact top-1 from 55 to
+   * 109 of 114 labelled rig frames and wrong accepts from 9 to 0. Magic defaults to 'template';
+   * Lorcana stays on 'clip' (template matching is untested on it).
+   */
+  recognizer: 'clip' | 'template';
+  /**
+   * The template recognizer's gate, on ITS scale (Pearson correlation, not cosine). From the
+   * 114-frame Zeta corpus: every wrong top-1 scored <= 0.356 with a lead <= 0.023, while right ones
+   * mostly lead by >= 0.045. A 0.035 lead accepted ~106/114 with no wrong accepts. templateMinScore
+   * doubles as the not-a-card floor for template runs.
+   */
+  templateMinScore: number;
+  templateMinGap: number;
   defaultThresholdCents: number;
   defaultCondition: string;
   captureIntervalMs: number;

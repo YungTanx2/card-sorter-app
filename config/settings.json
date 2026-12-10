@@ -6,6 +6,9 @@
   "ocrMinSim": 0.8,
   "ocrMinTitleChars": 6,
   "straightenEnabled": false,
+  "recognizer": "clip",
+  "templateMinScore": 0.3,
+  "templateMinGap": 0.035,
   "defaultThresholdCents": 50,
   "defaultCondition": "Near Mint",
   "captureIntervalMs": 200,
@@ -49,7 +52,10 @@
       "ocrMinTitleChars": 6,
       "straightenEnabled": false,
       "defaultThresholdCents": 100,
-      "defaultCondition": "Near Mint"
+      "defaultCondition": "Near Mint",
+      "recognizer": "template",
+      "templateMinScore": 0.3,
+      "templateMinGap": 0.035
     }
   },
   "csvColumns": [

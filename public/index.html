@@ -702,8 +702,16 @@
   async function loadSetup() {
     applySettings(await api(GameSwitch.settingsUrl('/api/settings')));
     $('threshold-input').value = (appSettings.defaultThresholdCents / 100).toFixed(2);
-    $('min-score-input').value = appSettings.minScore;
-    $('min-gap-input').value = appSettings.minGap;
+    // A template-recognizer game is gated by its own template thresholds (server-side, see
+    // src/recognize.ts gateFor) — these per-run inputs are on CLIP's scale and would be ignored, so
+    // show the values that will actually apply and lock them.
+    const template = appSettings.recognizer === 'template';
+    $('min-score-input').value = template ? appSettings.templateMinScore : appSettings.minScore;
+    $('min-gap-input').value = template ? appSettings.templateMinGap : appSettings.minGap;
+    $('min-score-input').disabled = template;
+    $('min-gap-input').disabled = template;
+    $('min-score-input').title = $('min-gap-input').title = template
+      ? 'This game uses the template recognizer; its thresholds are set in Settings → Recognition.' : '';
 
     const games = await api('/api/games');
     const gameSelect = $('game-select');
@@ -1502,6 +1510,12 @@
    */
   const SETTINGS_FORM = [
     { group: 'Recognition', perGame: true, fields: [
+      { key: 'recognizer', label: 'Recognizer', type: 'select', options: ['clip', 'template'],
+        help: 'clip: the AI image matcher. template: matches the artwork pixel by pixel — built for the Zeta set, where clip mixed up printings. Each has its own thresholds.' },
+      { key: 'templateMinScore', label: 'Template: minimum score', type: 'number', min: 0, max: 1, step: 0.01,
+        help: 'Template recognizer only. Right matches scored 0.36–0.8 on the Zeta test run; wrong ones never above 0.36.' },
+      { key: 'templateMinGap', label: 'Template: minimum lead', type: 'number', min: 0, max: 0.2, step: 0.005,
+        help: 'Template recognizer only. 0.035 accepted 106 of 114 test cards with none wrong.' },
       { key: 'minScore', label: 'Minimum match score', type: 'number', min: 0, max: 1, step: 0.01,
         help: 'Below this, the card goes to extras/bulk. Real matches usually score 0.7–0.9.' },
       { key: 'minGap', label: 'Minimum lead over runner-up', type: 'number', min: 0, max: 0.2, step: 0.005,
