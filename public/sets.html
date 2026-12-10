@@ -934,6 +934,13 @@
     const dryRun = $('dryrun-select').value !== 'live';
     const collectSamples = dryRun && $('collect-samples').checked;
     remember(RUN_OPTS_KEY, { dryRun, collectSamples });
+    // Starting a run warms the recognizer server-side (goals.ts prepareGoalRun): instant on a warm
+    // goal, about a minute the first time a goal's game uses a new recognizer. Say so, and stop a
+    // second tap from starting a second run.
+    const startBtn = $('start-run-btn');
+    const startLabel = startBtn.textContent;
+    startBtn.disabled = true;
+    startBtn.textContent = 'Preparing set… (the first time can take a minute)';
     try {
       goalSession = await api('/api/goals/' + currentGoal.id + '/session', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dryRun }),
@@ -941,6 +948,9 @@
     } catch (err) {
       $('run-error').innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
       return;
+    } finally {
+      startBtn.disabled = false;
+      startBtn.textContent = startLabel;
     }
 
     counts = { total: 0, needed: 0, extra: 0 };

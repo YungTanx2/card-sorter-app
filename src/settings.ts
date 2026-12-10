@@ -22,6 +22,7 @@ const bundledDefaults: AppSettings = JSON.parse(fs.readFileSync(DEFAULTS_PATH, '
 export const GAME_SCOPED_KEYS = [
   'minScore', 'minGap', 'minCardScore', 'ocrEnabled', 'ocrMinSim', 'ocrMinTitleChars',
   'straightenEnabled', 'defaultThresholdCents', 'defaultCondition',
+  'recognizer', 'templateMinScore', 'templateMinGap',
 ] as const;
 type GameScopedKey = typeof GAME_SCOPED_KEYS[number];
 const isGameScoped = (k: string): k is GameScopedKey => (GAME_SCOPED_KEYS as readonly string[]).includes(k);
@@ -96,6 +97,7 @@ export function validateSettingsPatch(patch: unknown): string | null {
     if (typeof def === 'boolean' && typeof value !== 'boolean') return `"${key}" must be true or false.`;
     if (typeof def === 'string' && typeof value !== 'string') return `"${key}" must be text.`;
     if (Array.isArray(def) && !Array.isArray(value)) return `"${key}" must be a list.`;
+    if (key === 'recognizer' && value !== 'clip' && value !== 'template') return '"recognizer" must be "clip" or "template".';
   }
   return null;
 }

@@ -91,6 +91,18 @@ db.exec(`
     checked_at   INTEGER NOT NULL
   );
 
+  -- Reference templates for the template recognizer (src/template.ts): float32 vectors of a
+  -- tiny high-passed copy of each TCGCSV reference image. Keyed by recipe so changing the
+  -- preprocessing makes old rows invisible rather than silently comparing old against new.
+  CREATE TABLE IF NOT EXISTS template_cache (
+    product_id INTEGER NOT NULL,
+    recipe     TEXT    NOT NULL,
+    gray       BLOB    NOT NULL,
+    color      BLOB    NOT NULL,
+    fetched_at INTEGER NOT NULL,
+    PRIMARY KEY (product_id, recipe)
+  );
+
   CREATE TABLE IF NOT EXISTS sessions (
     id                 TEXT PRIMARY KEY,
     game_id            INTEGER NOT NULL,

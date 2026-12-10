@@ -2,8 +2,7 @@ import crypto from 'crypto';
 import sharp from 'sharp';
 import { db } from './db';
 import { StallError } from './errors';
-import { scoreEitherWayUp, prewarmEmbeddings } from './embeddings';
-import { straightenCard } from './straighten';
+import { gateFor, prewarmRecognition, rankCapture } from './recognize';
 import { readCardTitle, fuseSignals, OcrTitleMatch, titleBandsFor } from './ocr';
 import { getSettings } from './settings';
 import { fetchSets, getCandidatesForSets, prewarmSet, fetchSetCandidates } from './tcgcsv';
@@ -86,10 +85,23 @@ export async function createGoal(config: GoalConfig): Promise<Goal> {
   for (const groupId of config.setIds) {
     const groupName = setNameById.get(groupId) ?? String(groupId);
     const candidates = await prewarmSet(config.gameId, groupId, groupName);
-    await prewarmEmbeddings(candidates);
+    await prewarmRecognition(candidates, config.gameId);
   }
 
   return getGoal(id)!;
+}
+
+/**
+ * Makes sure a goal's recognizer has everything cached before its run starts. createGoal() warms
+ * a NEW goal, but a goal created before its game switched recognizer (every Zeta goal made before
+ * the template recognizer existed) would otherwise have no templates — and scanning never fetches,
+ * so every card of the run would come back unrecognised. Cheap when already warm: one indexed
+ * read per candidate.
+ */
+export async function prepareGoalRun(goalId: string): Promise<void> {
+  const goal = getGoal(goalId);
+  if (!goal) return;
+  await prewarmRecognition(getCandidatesForSets(goal.setIds, goal.variant), goal.gameId);
 }
 
 export function getGoal(id: string): Goal | undefined {
@@ -387,10 +399,11 @@ export function listAllGoalSessionSummaries(): GoalSessionSummary[] {
   // Same OR condition as isReviewableLowConfidence, expressed in SQL so the history page does not
   // have to load every card row just to count them. Kept adjacent to that function on purpose —
   // if one changes the other must too.
-  // Once per game, since each game has its own minScore (settings.ts GAME_SCOPED_KEYS).
+  // Once per game, since each game has its own minScore (settings.ts GAME_SCOPED_KEYS) — and its
+  // own recognizer, whose scores are on a different scale (recognize.ts gateFor).
   const reviewable = new Map<string, number>();
   for (const gameId of new Set(rows.map((r) => r.game_id))) {
-    const minScore = getSettings(gameId).minScore;
+    const { minScore } = gateFor(getSettings(gameId));
     tally(
       `SELECT c.goal_session_id AS k, COUNT(*) AS n FROM goal_cards c JOIN goals g ON g.id = c.goal_id
         WHERE g.game_id = ? AND c.reason = 'low-confidence' AND c.voided = 0
@@ -563,6 +576,7 @@ export async function scanGoalCard(goalSessionId: string, imageBuffer: Buffer): 
   if (!goal) throw new Error(`Goal ${session.goalId} not found`);
 
   const settings = getSettings(goal.gameId);
+  const gate = gateFor(settings);
   let top, runnerUp, candidates: CandidateCard[];
   let scored: EmbeddingMatch[] = [];
   let ocr: OcrTitleMatch | null = null;
@@ -577,8 +591,7 @@ export async function scanGoalCard(goalSessionId: string, imageBuffer: Buffer): 
     // still sits far inside the 4.2s machine cycle.
     const [match, ocrResult] = await Promise.all([
       // OCR keeps the original capture: its own detectCard() finds the title band in it.
-      (settings.straightenEnabled ? straightenCard(imageBuffer).then((s) => s.image) : Promise.resolve(imageBuffer))
-        .then((buf) => scoreEitherWayUp(buf, candidates))
+      rankCapture(imageBuffer, candidates, goal.gameId)
         .then((r) => { if (r.flipped) console.log('[goal-scan] matched upside-down'); return r.scored; }),
       settings.ocrEnabled
         ? readCardTitle(imageBuffer, candidates, { minTitleChars: settings.ocrMinTitleChars, bands: titleBandsFor(goal.gameId) })
@@ -641,7 +654,7 @@ export async function scanGoalCard(goalSessionId: string, imageBuffer: Buffer): 
   // both, or neither is confident, and flags the case where they disagree. See ocr.ts.
   const fused = fuseSignals({
     top, runnerUp, ocr,
-    minScore: settings.minScore, minGap: settings.minGap, ocrMinSim: settings.ocrMinSim, scored,
+    minScore: gate.minScore, minGap: gate.minGap, ocrMinSim: settings.ocrMinSim, scored,
   });
 
   // 0. Server-side backstop for phantom captures — see AppSettings.minCardScore's doc and
@@ -653,7 +666,7 @@ export async function scanGoalCard(goalSessionId: string, imageBuffer: Buffer): 
   //    region AND matched a real catalog title, which is stronger evidence of "a card is present"
   //    than a low cosine is of its absence. This is what rescues Location cards, whose landscape
   //    reference art scores ~0.57 and was being labelled 'not-a-card' outright.
-  if (top && top.score < settings.minCardScore && !fused.ocrConfident) {
+  if (top && top.score < gate.minCardScore && !fused.ocrConfident) {
     const guess = candidates.find((c) => c.productId === top!.productId) ?? null;
     return record('extra', 'not-a-card', guess, top.score, false);
   }
@@ -926,7 +939,7 @@ export function getLowConfidenceReview(goalSessionId: string): LowConfidenceEntr
   const session = getGoalSession(goalSessionId);
   if (!session) throw new Error(`Goal session ${goalSessionId} not found`);
   const goal = getGoal(session.goalId)!;
-  const minScore = getSettings(goal.gameId).minScore;
+  const { minScore } = gateFor(getSettings(goal.gameId));
   // Unscoped for the same reason as getReviewStrip: this resolves historical rows, and narrowing
   // by the current variant would blank the image of the very rows worth reviewing.
   const byId = new Map(getCandidatesForSets(goal.setIds).map((c) => [c.productId, c]));

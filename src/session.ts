@@ -2,8 +2,7 @@ import crypto from 'crypto';
 import { db } from './db';
 import { StallError } from './errors';
 import { getProductCached } from './tcgtracking';
-import { scoreEitherWayUp, prewarmEmbeddings } from './embeddings';
-import { straightenCard } from './straighten';
+import { gateFor, prewarmRecognition, rankCapture } from './recognize';
 import { readCardTitle, fuseSignals, OcrTitleMatch, titleBandsFor } from './ocr';
 import { getSettings } from './settings';
 import { fetchSets, getCandidatesForSets, getPricesForProduct, prewarmSet } from './tcgcsv';
@@ -71,7 +70,7 @@ export async function createSession(config: SessionConfig): Promise<Session> {
   for (const groupId of config.setIds) {
     const groupName = setNameById.get(groupId) ?? String(groupId);
     const candidates = await prewarmSet(config.gameId, groupId, groupName);
-    await prewarmEmbeddings(candidates);
+    await prewarmRecognition(candidates, config.gameId);
   }
 
   return getSession(id)!;
@@ -279,6 +278,8 @@ export async function scanCard(sessionId: string, imageBuffer: Buffer): Promise<
   if (!session) throw new Error(`Session ${sessionId} not found`);
 
   const settings = getSettings(session.gameId);
+  // The run's own minScore/minGap apply to CLIP only; see recognize.ts gateFor().
+  const gate = gateFor(settings, { minScore: session.minScore, minGap: session.minGap });
   let top, runnerUp, candidates;
   let scored: EmbeddingMatch[] = [];
   let ocr: OcrTitleMatch | null = null;
@@ -291,8 +292,7 @@ export async function scanCard(sessionId: string, imageBuffer: Buffer): Promise<
     candidates = scoped;
     const [match, ocrResult] = await Promise.all([
       // OCR keeps the original capture: its own detectCard() finds the title band in it.
-      (settings.straightenEnabled ? straightenCard(imageBuffer).then((s) => s.image) : Promise.resolve(imageBuffer))
-        .then((buf) => scoreEitherWayUp(buf, scoped))
+      rankCapture(imageBuffer, scoped, session.gameId, { minScore: session.minScore, minGap: session.minGap })
         .then((r) => { if (r.flipped) console.log('[scan] matched upside-down'); return r.scored; }),
       settings.ocrEnabled
         ? readCardTitle(imageBuffer, candidates, { minTitleChars: settings.ocrMinTitleChars, bands: titleBandsFor(session.gameId) })
@@ -330,11 +330,13 @@ export async function scanCard(sessionId: string, imageBuffer: Buffer): Promise<
     return { decision: 'bulk', reason, card: getCard(info.lastInsertRowid as number) };
   };
 
-  // The peer decision — see ocr.ts. Note this uses the SESSION's minScore/minGap (a price run
-  // tunes its own gate) but the global ocrMinSim, which is a property of the reader, not the run.
+  // The peer decision — see ocr.ts. The gate is the recognizer's (recognize.ts gateFor): under
+  // CLIP that is still the SESSION's minScore/minGap (a price run tunes its own gate), under the
+  // template recognizer the game's template thresholds. ocrMinSim stays global — it is a property
+  // of the reader, not the run.
   const fused = fuseSignals({
     top, runnerUp, ocr,
-    minScore: session.minScore, minGap: session.minGap, ocrMinSim: settings.ocrMinSim, scored,
+    minScore: gate.minScore, minGap: gate.minGap, ocrMinSim: settings.ocrMinSim, scored,
   });
 
   if (!top && !fused.ocrConfident) {
@@ -348,7 +350,7 @@ export async function scanCard(sessionId: string, imageBuffer: Buffer): Promise<
   // at all", a different question from "which card, confidently". Never changes routing (both
   // reasons hit the same recordBulk path) — it only makes the manifest tell the two apart.
   // A confident OCR read vetoes it, for the reason spelled out in goals.ts.
-  if (top && top.score < settings.minCardScore && !fused.ocrConfident) {
+  if (top && top.score < gate.minCardScore && !fused.ocrConfident) {
     return recordBulk('not-a-card', top.productId, clipName, top.score, null, null);
   }
 

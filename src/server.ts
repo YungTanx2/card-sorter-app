@@ -4,8 +4,7 @@ import path from 'path';
 import { db } from './db';
 import { shutdownOcr } from './ocr';
 import { fetchCategories, fetchSets, fetchVariants, fetchRarities, getCandidatesForSets } from './tcgcsv';
-import { scoreEitherWayUp } from './embeddings';
-import { straightenCard } from './straighten';
+import { rankCapture } from './recognize';
 import sharp from 'sharp';
 import { getSettings, getPublicSettings, updateSettings, validateSettingsPatch } from './settings';
 import { StallError } from './errors';
@@ -17,7 +16,7 @@ import {
 } from './session';
 import {
   createGoal, getGoal, listGoals, completeGoal, deleteGoal, resetGoal, getGoalProgress, getMissingList, adjustGoal,
-  createGoalSession, getGoalSession, listGoalSessions, resumeGoalSession, completeGoalSession,
+  createGoalSession, prepareGoalRun, getGoalSession, listGoalSessions, resumeGoalSession, completeGoalSession,
   saveCaptureSample, getCaptureSamples, getCaptureSampleFrame, fetchRaritySlotCounts,
   scanGoalCard, getGoalCardsForSession, getGoalCardThumb, setGoalCardVoid,
   getReviewStrip, getFilingList,
@@ -392,8 +391,17 @@ app.delete('/api/goals/:id', (req, res) => {
 });
 
 /** dryRun defaults to TRUE — committing to goal state is opt-in. See goals.ts. */
-app.post('/api/goals/:id/session', (req, res) => {
+app.post('/api/goals/:id/session', async (req, res) => {
   if (!requireGoal(req, res)) return;
+  // Warm the recognizer first (see prepareGoalRun): a no-op for an already-warm goal, but a
+  // goal made before its game changed recognizer needs its references built before card one.
+  try {
+    await prepareGoalRun(req.params.id);
+  } catch (err) {
+    console.error('[goal-session] prepare failed:', err);
+    res.status(502).json({ error: 'Could not prepare this set for recognition. Check the connection and try again.' });
+    return;
+  }
   res.json(createGoalSession(req.params.id, req.body?.dryRun !== false));
 });
 
@@ -492,8 +500,9 @@ app.get('/api/capture-sample/:id/candidates', async (req, res) => {
     const cropped = await sharp(ctx.frame).extract(rect).resize({ width: w, height: h }).toBuffer();
 
     const candidates = getCandidatesForSets(ctx.goal.setIds, ctx.goal.variant);
-    // Same orientation rule as the live scan, so the labelling view ranks what routing saw.
-    const { scored } = await scoreEitherWayUp(getSettings(ctx.goal.gameId).straightenEnabled ? (await straightenCard(cropped)).image : cropped, candidates);
+    // Same recognizer and orientation rule as the live scan, so the labelling view ranks what
+    // routing saw.
+    const { scored } = await rankCapture(cropped, candidates, ctx.goal.gameId);
     const byId = new Map(candidates.map((c) => [c.productId, c]));
 
     res.json({
