@@ -6,3 +6,5 @@ dist/
 server.log
 .env
 .zeta-probes/
+.lorcana-probes/
+.scan-work/

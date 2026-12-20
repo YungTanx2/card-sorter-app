@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>Scan</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg: #0f1117; --surface: #1a1d27; --surface2: #222636; --border: #2d3148;
+    --text: #e2e8f0; --muted: #8892a4; --accent: #6366f1;
+    --green: #22c55e; --red: #ef4444; --yellow: #eab308;
+  }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 0.5rem; padding: 0.75rem 1rem; background: var(--surface); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; }
+  header h1 { font-size: 1rem; font-weight: 600; margin-right: auto; }
+  header nav { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+  header nav a { display: inline-flex; align-items: center; min-height: 36px; color: var(--accent); border: 1px solid var(--border); border-radius: 6px; padding: 0.35rem 0.6rem; font-size: 0.8rem; text-decoration: none; }
+  main { flex: 1; padding: 1rem; max-width: 640px; width: 100%; margin: 0 auto; }
+  section[hidden] { display: none !important; }
+  label { display: block; font-size: 0.85rem; color: var(--muted); margin: 0.9rem 0 0.3rem; }
+  select, input[type=text] { width: 100%; background: var(--surface); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 0.6rem 0.7rem; font-size: 1rem; min-height: 44px; }
+  button.primary { width: 100%; background: var(--accent); color: white; border: none; border-radius: 10px; padding: 0.9rem; font-size: 1rem; font-weight: 600; margin-top: 1.25rem; cursor: pointer; min-height: 48px; }
+  button.primary:disabled { opacity: 0.5; }
+  button.secondary { background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 0.6rem 0.9rem; font-size: 0.9rem; cursor: pointer; min-height: 44px; }
+  button.danger { background: var(--red); color: white; border: none; }
+  .row { display: flex; gap: 0.6rem; }
+  .row > * { flex: 1; }
+  .hint { font-size: 0.78rem; color: var(--muted); margin-top: 0.3rem; line-height: 1.45; }
+  .error-box { background: #3a1a1a; border: 1px solid var(--red); color: #fca5a5; border-radius: 8px; padding: 0.75rem; margin-top: 0.75rem; font-size: 0.85rem; }
+  .machine-row { display: flex; align-items: center; gap: 0.6rem; margin-top: 1rem; flex-wrap: wrap; }
+  .machine-state { font-size: 0.8rem; color: var(--muted); }
+  .machine-state.ok { color: var(--green); }
+
+  .camera-wrap { position: relative; background: #000; border-radius: 12px; overflow: hidden; aspect-ratio: 3/4; }
+  video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .crop-guide { position: absolute; border: 2px dashed var(--accent); border-radius: 8px; pointer-events: none; box-shadow: 0 0 0 9999px rgba(0,0,0,0.45); }
+  .status-banner { position: absolute; inset: auto 0 0 0; padding: 1rem; text-align: center; font-size: 1.4rem; font-weight: 700; color: white; letter-spacing: 0.04em; background: rgba(0,0,0,0.55); }
+  .status-banner.scanning { background: rgba(234,179,8,0.75); }
+  .status-banner.saved { background: rgba(34,197,94,0.85); }
+  .status-banner.stalled { background: rgba(239,68,68,0.95); }
+  .phase-badge { position: absolute; top: 0.6rem; left: 0.6rem; background: rgba(0,0,0,0.6); color: var(--yellow); font-size: 0.7rem; font-weight: 600; padding: 0.25rem 0.5rem; border-radius: 6px; }
+
+  .counters { display: flex; gap: 0.6rem; margin-top: 1rem; }
+  .counter { flex: 1; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 0.7rem; text-align: center; }
+  .counter .n { font-size: 1.4rem; font-weight: 700; }
+  .counter .l { font-size: 0.72rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+  .last { display: flex; gap: 0.7rem; align-items: center; margin-top: 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 0.6rem; }
+  .last img { width: 90px; border-radius: 6px; }
+  .stall-banner { margin-top: 1rem; background: #3a1a1a; border: 1px solid var(--red); border-radius: 10px; padding: 0.8rem; font-size: 0.85rem; }
+  .stall-banner button { width: 100%; margin-top: 0.6rem; }
+  .run-actions { display: flex; gap: 0.6rem; margin-top: 1rem; }
+  .run-actions button { flex: 1; }
+
+  .ref-box { margin-top: 1rem; background: var(--surface); border: 1px solid var(--accent); border-radius: 10px; padding: 0.9rem; }
+  .ref-box .ref { font-family: ui-monospace, Consolas, monospace; font-size: 0.95rem; word-break: break-all; margin: 0.4rem 0 0.6rem; user-select: all; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Scan</h1>
+  <nav>
+    <a href="/runs.html">Runs</a>
+    <a href="/">Sorter</a>
+    <a href="/sets.html">Set Builder</a>
+  </nav>
+</header>
+
+<main>
+  <!-- ══════════ SETUP ══════════ -->
+  <section id="view-setup">
+    <p class="hint">Photographs every card and sends them all to one bin. Nothing is recognised
+      during the run. Afterwards, give Claude the scan reference and it identifies each card from
+      its photo (any game) and makes the keeper CSV. The CSV rows follow the order of the output
+      stack.</p>
+
+    <label for="location-input">Location</label>
+    <input type="text" id="location-input" placeholder="e.g. Binder 3 or Box A" />
+    <p class="hint">Stamped on every CSV row, same as the Card Sorter.</p>
+
+    <label for="label-input">Name (optional)</label>
+    <input type="text" id="label-input" placeholder="e.g. Trade-in from Sam" />
+
+    <div class="row">
+      <div>
+        <label for="condition-select">Condition</label>
+        <select id="condition-select">
+          <option>Near Mint</option><option>Lightly Played</option><option>Moderately Played</option>
+          <option>Heavily Played</option><option>Damaged</option>
+        </select>
+      </div>
+      <div>
+        <label for="bin-select">Send every card to</label>
+        <select id="bin-select">
+          <option value="accept">OK bin</option>
+          <option value="reject">FAIL bin</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="machine-row">
+      <button class="secondary" id="x1pro-connect-btn">Connect X1PRO (Bluetooth)</button>
+      <span class="machine-state" id="x1pro-state"></span>
+    </div>
+    <p class="hint">Connect before starting. Without Bluetooth the run uses audio cues, and every card gets the cue for the bin above.</p>
+
+    <button class="primary" id="start-btn">Start scanning</button>
+    <div id="setup-error"></div>
+  </section>
+
+  <!-- ══════════ RUN ══════════ -->
+  <section id="view-run" hidden>
+    <div class="camera-wrap">
+      <video id="camera" playsinline autoplay muted></video>
+      <div class="crop-guide" id="run-crop-guide"></div>
+      <div class="phase-badge" id="phase-badge"></div>
+      <div class="status-banner" id="status-banner">STARTING…</div>
+    </div>
+    <div class="counters">
+      <div class="counter"><div class="n" id="count-photos">0</div><div class="l">Photos</div></div>
+    </div>
+    <div class="last" id="last" hidden>
+      <img id="last-img" alt="Last photo" />
+      <div class="hint" id="last-meta"></div>
+    </div>
+    <div class="stall-banner" id="stall-banner" hidden>
+      <p id="stall-text"></p>
+      <button class="secondary" id="resume-btn">Resume</button>
+    </div>
+    <div class="run-actions">
+      <button class="secondary danger" id="finish-btn">Finish</button>
+    </div>
+  </section>
+
+  <!-- ══════════ DONE ══════════ -->
+  <section id="view-done" hidden>
+    <h2 id="done-heading" style="font-size:1.1rem;">Scan complete</h2>
+    <p class="hint" id="done-reason"></p>
+    <div class="counters">
+      <div class="counter"><div class="n" id="done-photos">0</div><div class="l">Photos</div></div>
+    </div>
+    <div class="ref-box">
+      <div class="hint">Give Claude this scan reference to get the CSV:</div>
+      <div class="ref" id="scan-ref"></div>
+      <button class="secondary" id="copy-ref-btn">Copy reference</button>
+    </div>
+    <p class="hint" style="margin-top:0.8rem;">The CSV shows up in <a href="/runs.html" style="color:var(--accent)">Run History</a> once the cards are identified.</p>
+    <button class="primary" id="again-btn">Scan another pile</button>
+  </section>
+</main>
+
+<script src="/capture.js"></script>
+<script src="/audio.js"></script>
+<script src="/x1pro-ble.js"></script>
+<script src="/x1pro-run.js"></script>
+<script>
+(function () {
+  'use strict';
+  const { api, ThumbPreview, CaptureRig } = window.CardSorterCapture;
+  const audio = window.CardSorterAudio;
+  const { X1ProRunDriver, ROUTE, connectControl } = window.X1ProRun;
+  const $ = (id) => document.getElementById(id);
+
+  /** Full-resolution crop: these photos are read by eye down to the collector number, not fed to
+   *  a 224px model. 1600px is above any phone crop of one card, so in practice it means "native". */
+  const SCAN_CAPTURE_WIDTH = 1600;
+  const SCAN_MAX_BYTES = 700 * 1024;
+  const PREFS_KEY = 'scanModePrefs';
+  /** The calibrated window is sized for recognition (card plus landing slack). A photo that will be
+   *  read by eye must never lose an edge, because the collector number lives there, so scan mode
+   *  takes 15% more on every run. Same centre, so it stays on the platform. */
+  const SCAN_WINDOW_SCALE = 1.15;
+  const scanRigSettings = () => Object.assign({}, appSettings, { captureCropZoomPct: (appSettings.captureCropZoomPct || 100) * SCAN_WINDOW_SCALE });
+
+  let appSettings = null;
+  let scan = null;
+  let rig = null;
+  let driver = null;
+  let photos = 0;
+  let done = false;
+  /** Id of the physical card being photographed. Kept until its upload is confirmed, so a retry
+   *  of the same card (after a failed upload) can never be stored twice — see scan_photos.client_ref. */
+  let pendingRef = null;
+
+  const machineCtl = connectControl($('x1pro-connect-btn'), $('x1pro-state'));
+  const thumb = new ThumbPreview({ container: $('last'), img: $('last-img') });
+
+  function show(view) {
+    for (const v of ['setup', 'run', 'done']) $('view-' + v).hidden = v !== view;
+  }
+  function setBanner(cls, text) {
+    $('status-banner').className = 'status-banner ' + cls;
+    $('status-banner').textContent = text;
+  }
+  function pause(text, resumeLabel) {
+    setBanner('stalled', 'PAUSED');
+    $('stall-text').textContent = text;
+    $('resume-btn').textContent = resumeLabel || 'Resume';
+    $('stall-banner').hidden = false;
+    audio.play('alert');
+  }
+  const newRef = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());
+
+  // Remembered per phone, like the other run pages.
+  try {
+    const p = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
+    if (p.location) $('location-input').value = p.location;
+    if (p.condition) $('condition-select').value = p.condition;
+    if (p.bin) $('bin-select').value = p.bin;
+  } catch (e) { /* first visit */ }
+
+  api('/api/settings').then((s) => { appSettings = s; audio.configure(s); })
+    .catch((err) => { $('setup-error').innerHTML = '<div class="error-box">Could not load settings: ' + err.message + '</div>'; });
+
+  async function upload(blob) {
+    const form = new FormData();
+    form.append('image', blob, 'card.jpg');
+    form.append('clientRef', pendingRef);
+    const r = await api('/api/scan-session/' + scan.id + '/photo', { method: 'POST', body: form });
+    pendingRef = null;
+    if (!r.duplicate) photos++;
+    $('count-photos').textContent = photos;
+    $('last-meta').textContent = '#' + r.seq + (r.duplicate ? ' (already saved)' : '') + ' · ' + Math.round(blob.size / 1024) + ' KB';
+    return r;
+  }
+
+  $('start-btn').addEventListener('click', async () => {
+    audio.unlock();   // inside the tap, before any await — see index.html
+    $('setup-error').innerHTML = '';
+    const location = $('location-input').value.trim();
+    if (!location) { $('setup-error').innerHTML = '<div class="error-box">Location is required — it is stamped on every CSV row.</div>'; return; }
+    if (!appSettings) { $('setup-error').innerHTML = '<div class="error-box">Settings have not loaded yet. Check the connection and try again.</div>'; return; }
+    const condition = $('condition-select').value;
+    const bin = $('bin-select').value;
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ location, condition, bin }));
+    try {
+      scan = await api('/api/scan-session', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ location, condition, label: $('label-input').value }) });
+    } catch (err) {
+      $('setup-error').innerHTML = '<div class="error-box">' + err.message + '</div>';
+      return;
+    }
+    photos = 0; done = false; pendingRef = null;
+    $('count-photos').textContent = '0';
+    $('stall-banner').hidden = true;
+    $('last').hidden = true;
+    show('run');
+    await audio.whenReady();
+    if (machineCtl.conn) startMachine(bin); else startAudio(bin);
+  });
+
+  /** Bluetooth: the machine says when a card is held and is told the bin. */
+  async function startMachine(bin) {
+    $('phase-badge').textContent = 'X1PRO over Bluetooth — every card to the ' + (bin === 'accept' ? 'OK' : 'FAIL') + ' bin';
+    rig = new CaptureRig({ video: $('camera'), cropGuide: $('run-crop-guide'), settings: scanRigSettings(),
+      manualTrigger: true, maxCaptureWidth: SCAN_CAPTURE_WIDTH, maxUploadBytes: SCAN_MAX_BYTES });
+    try { await rig.start(); } catch (err) { return pause('Camera access failed: ' + err.message); }
+    driver = new X1ProRunDriver({
+      conn: machineCtl.conn,
+      onLog: (m) => console.log('[x1pro-run]', m),
+      onState: (label) => setBanner('', label),
+      onHopperEmpty: () => finish('hopper-empty'),
+      onCardHeld: async () => {
+        setBanner('scanning', 'PHOTOGRAPHING…');
+        if (!pendingRef) pendingRef = newRef();
+        const { blob } = await rig.captureNow();
+        thumb.show(blob);
+        await upload(blob);   // throws -> the driver pauses with the card still held
+        setBanner('saved', 'SAVED');
+        return bin === 'accept' ? ROUTE.ACCEPT : ROUTE.REJECT;
+      },
+      onPause: (err) => pause('Paused: ' + err.message + '. The card stays under the camera; Resume photographs it again (it will not be saved twice).'),
+    });
+    try { await driver.start(); } catch (err) { driver.onPause(err); }
+  }
+
+  /** Audio cues: the frame-diff trigger finds each card, and every card gets the same cue. */
+  async function startAudio(bin) {
+    $('phase-badge').textContent = 'Audio cues — every card gets the ' + (bin === 'accept' ? 'OK' : 'FAIL') + ' cue';
+    rig = new CaptureRig({
+      video: $('camera'), cropGuide: $('run-crop-guide'), settings: scanRigSettings(),
+      maxCaptureWidth: SCAN_CAPTURE_WIDTH, maxUploadBytes: SCAN_MAX_BYTES,
+      onHopperEmpty: () => finish('hopper-empty'),
+      onStall: (reason) => pause(reason === 'unsettled'
+        ? 'The card never came to rest, so nothing was photographed. Check it landed flat, then try again.'
+        : 'Saving the photo failed. The machine should still be holding the card. Fix the connection, then retry.',
+        reason === 'unsettled' ? 'Try again' : 'Retry'),
+      onNoCard: () => setBanner('', 'WAITING — no card on platform'),
+      onCapture: (blob) => { setBanner('scanning', 'SAVING…'); thumb.show(blob); if (!pendingRef) pendingRef = newRef(); saveAndCue(blob, bin); },
+    });
+    try { await rig.start(); } catch (err) { return pause('Camera access failed: ' + err.message); }
+    setBanner('', 'ARMED');
+  }
+
+  async function saveAndCue(blob, bin) {
+    try {
+      await upload(blob);
+    } catch (err) {
+      rig.stall('scan-failed');
+      $('stall-text').textContent = 'Saving the photo failed: ' + err.message + '. The machine should still be holding the card. Fix the connection, then retry.';
+      return;
+    }
+    setBanner('saved', 'SAVED');
+    // The cue routes the card, so it comes only after the photo is safely stored.
+    const heldFor = audio.play(bin);
+    const settle = appSettings.toneSettleMs ?? 700;
+    await new Promise((r) => setTimeout(r, Math.max(settle, heldFor * 1000 + 150)));
+    if (done) return;
+    rig.rearm();
+    setBanner('', 'ARMED');
+  }
+
+  $('resume-btn').addEventListener('click', async () => {
+    $('stall-banner').hidden = true;
+    if (driver) {
+      if (machineCtl.conn) driver.conn = machineCtl.conn;
+      try { await driver.resume(); } catch (err) { driver.onPause(err); }
+      return;
+    }
+    if (!rig) return;
+    if (rig.stallReason === 'unsettled') { setBanner('', 'ARMED'); rig.resumeCapture(); return; }
+    if (rig.lastBlob) { setBanner('scanning', 'SAVING…'); saveAndCue(rig.lastBlob, $('bin-select').value); }
+  });
+
+  $('finish-btn').addEventListener('click', () => finish('manual'));
+
+  async function finish(reason) {
+    if (done) return;
+    done = true;
+    if (rig) { rig.markDone && rig.markDone(); rig.stop(); }
+    if (driver) { const d = driver; driver = null; await d.stop(); }
+    try { await api('/api/scan-session/' + scan.id + '/complete', { method: 'POST' }); } catch (e) { /* best effort */ }
+    $('done-reason').textContent = reason === 'hopper-empty' ? 'Stopped: the hopper looks empty.' : '';
+    $('done-photos').textContent = photos;
+    $('scan-ref').textContent = scan.id;
+    show('done');
+  }
+
+  $('copy-ref-btn').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(scan.id);
+      $('copy-ref-btn').textContent = 'Copied';
+    } catch (e) {
+      $('copy-ref-btn').textContent = 'Select the text above to copy';
+    }
+    setTimeout(() => { $('copy-ref-btn').textContent = 'Copy reference'; }, 2000);
+  });
+
+  $('again-btn').addEventListener('click', () => { rig = null; scan = null; show('setup'); });
+})();
+</script>
+</body>
+</html>

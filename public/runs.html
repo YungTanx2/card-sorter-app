@@ -72,7 +72,9 @@
   }
   .badge.price { color: var(--yellow); border-color: var(--yellow); }
   .badge.builder { color: var(--accent); border-color: var(--accent); }
+  .badge.scan { color: var(--green); border-color: var(--green); }
   .badge.dry { color: var(--muted); }
+  .scan-ref { font-family: ui-monospace, Consolas, monospace; font-size: 0.75rem; color: var(--muted); margin-top: 0.3rem; word-break: break-all; }
   .badge.active { color: var(--green); border-color: var(--green); }
 
   .stats { display: flex; gap: 0.9rem; margin-top: 0.5rem; flex-wrap: wrap; }
@@ -107,6 +109,7 @@
   <span id="game-switch-slot"></span>
   <nav>
     <a class="nav-link" href="/sets.html">Set Builder</a>
+    <a class="nav-link" href="/scan.html">Scan</a>
     <a class="nav-link" href="/">Sorter</a>
   </nav>
 </header>
@@ -118,6 +121,7 @@
     <button class="secondary" data-filter="all" aria-pressed="true">All</button>
     <button class="secondary" data-filter="set-builder" aria-pressed="false">Set Builder</button>
     <button class="secondary" data-filter="price" aria-pressed="false">Price sorter</button>
+    <button class="secondary" data-filter="scan" aria-pressed="false">Scans</button>
     <button class="secondary" data-filter="review" aria-pressed="false">Needs review</button>
   </div>
 
@@ -164,6 +168,8 @@
   // Runs of the game picked in the header switch; games without a switch position list under
   // Lorcana, matching how Set Builder lists goals.
   function inCurrentGame(run) {
+    // A scan has no game until it is identified (and can mix games), so it lists under both.
+    if (run.kind === 'scan') return true;
     return GameSwitch.current() === 1 ? run.gameId === 1 : run.gameId !== 1;
   }
 
@@ -184,8 +190,8 @@
     top.className = 'run-top';
 
     var kind = document.createElement('span');
-    kind.className = 'badge ' + (run.kind === 'price' ? 'price' : 'builder');
-    kind.textContent = run.kind === 'price' ? 'sorter' : 'set builder';
+    kind.className = 'badge ' + (run.kind === 'price' ? 'price' : run.kind === 'scan' ? 'scan' : 'builder');
+    kind.textContent = run.kind === 'price' ? 'sorter' : run.kind === 'scan' ? 'scan' : 'set builder';
     top.appendChild(kind);
 
     var title = document.createElement('span');
@@ -224,6 +230,14 @@
       stats.appendChild(d);
     });
     el.appendChild(stats);
+
+    if (run.kind === 'scan') {
+      // The reference to hand Claude, which identifies the photos and posts the results back.
+      var ref = document.createElement('div');
+      ref.className = 'scan-ref';
+      ref.textContent = 'Scan reference: ' + run.id;
+      el.appendChild(ref);
+    }
 
     var actions = document.createElement('div');
     actions.className = 'actions';
@@ -299,7 +313,7 @@
     row.appendChild(no);
     box.appendChild(row);
 
-    var base = run.kind === 'price' ? '/api/session/' : '/api/goal-session/';
+    var base = run.kind === 'price' ? '/api/session/' : run.kind === 'scan' ? '/api/scan-session/' : '/api/goal-session/';
     api(base + run.id + '/deletion-impact').then(function (impact) {
       if (confirming !== run.id) return;   // they cancelled while this was in flight
       warn.textContent = '';
@@ -317,6 +331,9 @@
         } else {
           lines.push('It filled no slots, so goal progress is unaffected.');
         }
+      } else if (run.kind === 'scan') {
+        lines.push('Permanently deletes ' + impact.photos + ' photo' + (impact.photos === 1 ? '' : 's')
+          + (impact.identified ? ' and the identification of ' + impact.identified + ' card' + (impact.identified === 1 ? '' : 's') : '') + '.');
       } else {
         lines.push('Permanently deletes ' + impact.totalCards + ' scan record'
           + (impact.totalCards === 1 ? '' : 's') + ' across ' + impact.bulkBoxes + ' bulk box'
