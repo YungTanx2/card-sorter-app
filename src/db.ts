@@ -304,6 +304,62 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_goal_adjustments_goal ON goal_adjustments(goal_id);
+
+  -- ══════════════════════ SCAN MODE ══════════════════════
+  -- Photos only: the machine feeds every card to one bin and the phone photographs each one. No
+  -- recognition runs. Identification happens afterwards, from the photos, by Claude (any TCG,
+  -- including games this app has no recognizer for), and comes back through
+  -- POST /api/scan-session/:id/results. Separate tables for the same reason Set Builder has its
+  -- own: a different question asked of the same capture.
+  CREATE TABLE IF NOT EXISTS scan_sessions (
+    id         TEXT PRIMARY KEY,
+    label      TEXT NOT NULL,
+    location   TEXT NOT NULL,
+    condition  TEXT NOT NULL,              -- stamped on every CSV row unless a result overrides it
+    status     TEXT NOT NULL,              -- 'active' | 'complete'
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  -- One per card, in feed order. seq is the card's position in the output stack, which is what
+  -- lets a CSV row be matched to a physical card. The image is the full-resolution crop of the
+  -- card (not the 640px recognition upload): it has to be readable down to the collector number.
+  CREATE TABLE IF NOT EXISTS scan_photos (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_session_id TEXT NOT NULL REFERENCES scan_sessions(id),
+    seq             INTEGER NOT NULL,
+    image_jpeg      BLOB NOT NULL,
+    width           INTEGER NOT NULL,
+    height          INTEGER NOT NULL,
+    -- The page's id for the physical card being photographed. A retry after a lost reply sends
+    -- the same id, and the server returns the stored photo instead of adding a second row (which
+    -- would be an extra CSV line for one card).
+    client_ref      TEXT,
+    created_at      INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_scan_photos_session ON scan_photos(scan_session_id);
+
+  -- What each photo turned out to be. Catalog fields are resolved and FROZEN at save time (name,
+  -- set, number, price, sku) so the CSV is reproducible later even after prices move. product_id
+  -- NULL = looked at and not identifiable (or not a card); note says why.
+  CREATE TABLE IF NOT EXISTS scan_results (
+    scan_photo_id INTEGER PRIMARY KEY REFERENCES scan_photos(id),
+    category_id   INTEGER,
+    product_line  TEXT,
+    product_id    INTEGER,
+    sku_id        INTEGER,
+    name          TEXT,
+    set_name      TEXT,
+    number        TEXT,
+    rarity        TEXT,
+    printing      TEXT,
+    condition     TEXT,
+    price_cents   INTEGER,
+    image_url     TEXT,
+    note          TEXT,
+    identified_at INTEGER NOT NULL
+  );
 `);
 
 /**

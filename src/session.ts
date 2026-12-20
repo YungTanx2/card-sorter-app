@@ -236,7 +236,7 @@ const nextSeq = db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 as n FROM cards WHE
  *  metadata (session.condition) but no longer affects the price lookup itself. Returns null
  *  only if the product has no price data at all, in which case the caller treats it as
  *  low-confidence. */
-function resolvePriceCents(prices: TCGCSVPrice[], variant: string): number | null {
+export function resolvePriceCents(prices: TCGCSVPrice[], variant: string): number | null {
   const exact = prices.find((p) => p.subTypeName === variant);
   if (exact?.marketPrice != null && Number.isFinite(exact.marketPrice)) {
     return Math.round(exact.marketPrice * 100);

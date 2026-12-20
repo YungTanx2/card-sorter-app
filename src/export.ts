@@ -17,7 +17,7 @@ interface KeeperRow {
 /** Fields available to a CsvColumnMapping's `field` string. Keep in sync with the lookup
  *  in fieldValue() below — this is the full vocabulary the configurable column mapping
  *  (plan Decision #8) can address. */
-interface ExportFieldValues {
+export interface ExportFieldValues {
   skuId: number | null;
   productLine: string;
   setName: string | null;
@@ -49,6 +49,17 @@ function fieldValue(values: ExportFieldValues, field: string): string | number |
     case 'location': return values.location;
     default: return '';
   }
+}
+
+/**
+ * The keeper CSV for any list of rows, through the configured column mapping (settings.csvColumns).
+ * Shared by the price sorter below and Scan mode (scan.ts), so both write exactly the same file.
+ */
+export function renderKeeperCsv(rows: ExportFieldValues[]): string {
+  const settings = getSettings();
+  const lines = [stringifyCsvRow(settings.csvColumns.map((c) => c.header))];
+  for (const values of rows) lines.push(stringifyCsvRow(settings.csvColumns.map((c) => fieldValue(values, c.field))));
+  return lines.join('\r\n') + '\r\n';
 }
 
 export interface ExcludedKeeper {

@@ -9,6 +9,10 @@ import sharp from 'sharp';
 import { getSettings, getPublicSettings, updateSettings, validateSettingsPatch } from './settings';
 import { StallError } from './errors';
 import {
+  createScanSession, getScanSession, setScanSessionStatus, addScanPhoto, getScanPhotos, getScanPhotoImage,
+  saveScanResults, buildScanCsv, listScanSessionSummaries, getScanDeletionImpact, deleteScanSession,
+} from './scan';
+import {
   createSession, getSession, resumeSession, completeSession,
   openBulkBox, getBulkBoxesForSession, getCardsForSession,
   scanCard, searchBulkCards, getCardThumb,
@@ -280,6 +284,108 @@ function requireGoal(req: express.Request, res: express.Response) {
   }
   return goal;
 }
+
+function requireScanSession(req: express.Request, res: express.Response) {
+  const session = getScanSession(req.params.id);
+  if (!session) {
+    res.status(404).json({ error: `Scan ${req.params.id} not found` });
+    return null;
+  }
+  return session;
+}
+
+// ══════════════════════ SCAN MODE ══════════════════════
+// Photos now, identification later (by Claude, from the photos). See src/scan.ts.
+
+/** Photos are full-resolution card crops, bigger than a recognition upload. */
+const scanUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 * 1024 * 1024 } });
+
+app.post('/api/scan-session', (req, res) => {
+  const location = typeof req.body?.location === 'string' ? req.body.location : '';
+  if (!location.trim()) { res.status(400).json({ error: 'Location is required — it is stamped on every CSV row.' }); return; }
+  res.json(createScanSession({ label: req.body?.label, location, condition: req.body?.condition }));
+});
+
+/** Everything about a scan: the session, every photo in stack order, and any identification. */
+app.get('/api/scan-session/:id', (req, res) => {
+  const session = requireScanSession(req, res);
+  if (!session) return;
+  res.json({ session, photos: getScanPhotos(session.id) });
+});
+
+app.post('/api/scan-session/:id/photo', scanUpload.single('image'), async (req, res) => {
+  const session = requireScanSession(req, res);
+  if (!session) return;
+  if (!req.file) { res.status(400).json({ error: 'No image uploaded (multipart field "image").' }); return; }
+  try {
+    res.json(await addScanPhoto(session.id, req.file.buffer, typeof req.body?.clientRef === 'string' ? req.body.clientRef : null));
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Could not store photo.' });
+  }
+});
+
+app.post('/api/scan-session/:id/complete', (req, res) => {
+  if (!requireScanSession(req, res)) return;
+  res.json(setScanSessionStatus(req.params.id, 'complete'));
+});
+
+app.post('/api/scan-session/:id/resume', (req, res) => {
+  if (!requireScanSession(req, res)) return;
+  res.json(setScanSessionStatus(req.params.id, 'active'));
+});
+
+/** Body: { results: ScanResultInput[] } — see scan.ts. Resubmitting a seq replaces it. */
+app.post('/api/scan-session/:id/results', async (req, res) => {
+  const session = requireScanSession(req, res);
+  if (!session) return;
+  const results = req.body?.results;
+  if (!Array.isArray(results) || results.some((r) => !r || !Number.isInteger(r.seq))) {
+    res.status(400).json({ error: 'Body must be { results: [{ seq, categoryId, groupId, productId, printing?, condition?, note? }] }.' });
+    return;
+  }
+  try {
+    res.json(await saveScanResults(session.id, results));
+  } catch (err) {
+    console.error('[scan-results]', err);
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Could not save results.' });
+  }
+});
+
+app.get('/api/scan-session/:id/export.csv', (req, res) => {
+  const session = requireScanSession(req, res);
+  if (!session) return;
+  const { csv } = buildScanCsv(session.id);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="scan-${session.id.slice(0, 8)}.csv"`);
+  res.send(csv);
+});
+
+/** The rows left out of export.csv (no SKU), as JSON — headers can't carry them; see export route above. */
+app.get('/api/scan-session/:id/excluded', (req, res) => {
+  const session = requireScanSession(req, res);
+  if (!session) return;
+  res.json(buildScanCsv(session.id).excluded);
+});
+
+app.get('/api/scan-photo/:id', (req, res) => {
+  const img = getScanPhotoImage(Number(req.params.id));
+  if (!img) { res.status(404).json({ error: 'No such photo.' }); return; }
+  res.setHeader('Content-Type', 'image/jpeg');
+  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+  res.send(img);
+});
+
+app.get('/api/scan-session/:id/deletion-impact', (req, res) => {
+  if (!requireScanSession(req, res)) return;
+  res.json(getScanDeletionImpact(req.params.id));
+});
+
+app.delete('/api/scan-session/:id', (req, res) => {
+  if (!requireScanSession(req, res)) return;
+  const impact = getScanDeletionImpact(req.params.id);
+  deleteScanSession(req.params.id);
+  res.json({ deleted: req.params.id, ...impact });
+});
 
 function requireGoalSession(req: express.Request, res: express.Response) {
   const session = getGoalSession(req.params.id);
@@ -674,7 +780,26 @@ app.get('/api/runs', (_req, res) => {
     reviewable: s.reviewable,
   }));
 
-  res.json([...price, ...builder].sort((a, b) => b.createdAt - a.createdAt));
+  const scans = listScanSessionSummaries().map((s) => ({
+    kind: 'scan' as const,
+    id: s.session.id,
+    gameId: null,
+    title: s.session.label + (s.session.location ? ' · ' + s.session.location : ''),
+    status: s.session.status,
+    dryRun: false,
+    createdAt: s.session.createdAt,
+    updatedAt: s.session.updatedAt,
+    stats: [
+      { label: 'photos', value: s.photos },
+      { label: 'identified', value: s.identified },
+      { label: 'unidentifiable', value: s.unidentified },
+    ],
+    artifacts: s.identified > 0 ? [{ label: 'Keeper CSV', href: `/api/scan-session/${s.session.id}/export.csv` }] : [],
+    evidenceHref: null,
+    reviewable: 0,
+  }));
+
+  res.json([...price, ...builder, ...scans].sort((a, b) => b.createdAt - a.createdAt));
 });
 
 /** Deletion cost for a run, so the confirm can state consequences rather than ask blindly. */

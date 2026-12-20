@@ -263,6 +263,10 @@ window.CardSorterCapture = (function () {
      *                                            Bluetooth and reports "card held" itself.
      * @param {function}        [opts.onStateChange] (state) => void
      * @param {number}          [opts.maxUploadBytes]
+     * @param {number}          [opts.maxCaptureWidth] widest the cropped capture is encoded at
+     *                                            (default 640, plenty for recognition). Scan mode
+     *                                            raises it: its photos are read by a person-like
+     *                                            reader, down to the collector number.
      */
     constructor(opts) {
       this.video = opts.video;
@@ -274,6 +278,7 @@ window.CardSorterCapture = (function () {
       this.onNoCard = opts.onNoCard || (() => {});
       this.onStateChange = opts.onStateChange || (() => {});
       this.maxUploadBytes = opts.maxUploadBytes ?? MAX_UPLOAD_BYTES;
+      this.maxCaptureWidth = opts.maxCaptureWidth ?? 640;
 
       this.state = S.IDLE;
       this.stream = null;
@@ -553,7 +558,7 @@ window.CardSorterCapture = (function () {
 
     async _encodeCapture(meta) {
       const { sx, sy, sw, sh } = cropRectPx(this.video.videoWidth, this.video.videoHeight, this.crop);
-      const w = Math.min(sw, 640);
+      const w = Math.min(sw, this.maxCaptureWidth);
       const h = Math.round(w * (sh / sw));
       this.captureCanvas.width = w;
       this.captureCanvas.height = h;
