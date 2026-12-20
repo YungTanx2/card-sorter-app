@@ -11,7 +11,7 @@ import { StallError } from './errors';
 import {
   createSession, getSession, resumeSession, completeSession,
   openBulkBox, getBulkBoxesForSession, getCardsForSession,
-  scanCard, searchBulkCards,
+  scanCard, searchBulkCards, getCardThumb,
   listSessionSummaries, deleteSession, getSessionDeletionImpact,
 } from './session';
 import {
@@ -564,6 +564,18 @@ app.get('/api/goal-session/:id/review', (req, res) => {
   res.json(getReviewStrip(req.params.id));
 });
 
+/** A price-run card's capture — stored only for cards recognition gave up on (session.ts). */
+app.get('/api/card/:id/thumb', (req, res) => {
+  const thumb = getCardThumb(Number(req.params.id));
+  if (!thumb) {
+    res.status(404).json({ error: 'No thumbnail stored for that card.' });
+    return;
+  }
+  res.setHeader('Content-Type', 'image/jpeg');
+  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+  res.send(thumb);
+});
+
 app.get('/api/goal-card/:id/thumb', (req, res) => {
   const thumb = getGoalCardThumb(Number(req.params.id));
   if (!thumb) {
@@ -626,12 +638,16 @@ app.get('/api/runs', (_req, res) => {
       { label: 'scanned', value: s.total },
       { label: 'keepers', value: s.keepers },
       { label: 'bulked', value: s.bulked },
+      { label: 'low-conf', value: s.lowConfidence },
       { label: 'boxes', value: s.bulkBoxes },
     ],
     artifacts: [
       { label: 'Keeper CSV', href: `/api/session/${s.session.id}/export.csv` },
       { label: 'Manifest CSV', href: `/api/session/${s.session.id}/manifest.csv` },
     ],
+    // Not an artifact (those download): a page. Runs from before thumbnails existed still get the
+    // timeline, which is the part that shows whether the misses came in bursts.
+    evidenceHref: s.lowConfidence > 0 ? `/lowconf.html?session=${s.session.id}` : null,
     reviewable: 0,
   }));
 
@@ -653,6 +669,7 @@ app.get('/api/runs', (_req, res) => {
     artifacts: [
       { label: 'Filing list', href: `/api/goal-session/${s.session.id}/filing-list` },
     ],
+    evidenceHref: s.lowConfidence > 0 ? `/lowconf.html?goalSession=${s.session.id}` : null,
     // Drives the "N to review" affordance — see getLowConfidenceReview.
     reviewable: s.reviewable,
   }));

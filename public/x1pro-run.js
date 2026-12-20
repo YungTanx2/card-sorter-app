@@ -36,10 +36,12 @@ window.X1ProRun = (function () {
     /**
      * @param {object} opts
      * @param {X1ProConnection} opts.conn       authenticated connection (conn.connected === true)
-     * @param {function} opts.onCardHeld        async () => routeId | { routeId, last }. Called
-     *                                          with the card held under the camera. Throwing
-     *                                          pauses the run. last:true routes this card and
-     *                                          then ends the run instead of feeding another.
+     * @param {function} opts.onCardHeld        async () => routeId | { routeId, last, pauseAfter }.
+     *                                          Called with the card held under the camera.
+     *                                          Throwing pauses the run. last:true routes this
+     *                                          card and then ends the run instead of feeding
+     *                                          another. pauseAfter:'reason' routes this card,
+     *                                          then pauses (onPause) before feeding another.
      * @param {function} [opts.onHopperEmpty]   () => void — feed found no card
      * @param {function} [opts.onLastRouted]    () => void — a card returned with last:true has
      *                                          been routed; no further card was fed
@@ -147,11 +149,23 @@ window.X1ProRun = (function () {
           await wait(CAPTURE_DELAY_MS);
           const answer = await this.onCardHeld();
           if (this.stopping) break;
-          const last = typeof answer === 'object' && answer !== null && answer.last === true;
-          await this._route(typeof answer === 'object' && answer !== null ? answer.routeId : answer);
+          const obj = typeof answer === 'object' && answer !== null ? answer : null;
+          const last = !!obj && obj.last === true;
+          await this._route(obj ? obj.routeId : answer);
           // Route BEFORE ending: stopping first would leave the machine holding a card it was
           // never told where to put.
           if (last) { this.running = false; this.onLastRouted(); return; }
+          // Pause AFTER routing, with nothing held: this card was scanned and recorded, so
+          // throwing from onCardHeld instead would make resume() photograph and record it again.
+          // resume() sees held === null and simply feeds the next card.
+          if (obj && obj.pauseAfter) {
+            this.running = false;
+            this.log('paused after route: ' + obj.pauseAfter);
+            const e = new Error(obj.pauseAfter);
+            e.afterRoute = true;   // nothing is held — the page should not say Resume re-photographs
+            this.onPause(e);
+            return;
+          }
         }
       } catch (err) {
         this.running = false;

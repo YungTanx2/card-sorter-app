@@ -155,6 +155,8 @@ export interface CardRecord {
   ocrRaw: string | null;
   bulkBoxId: number | null;
   scannedAt: number;
+  /** A capture thumbnail is stored (unrecognized cards only) — GET /api/card/:id/thumb. */
+  hasThumb: boolean;
 }
 
 export interface BulkBox {
@@ -600,4 +602,14 @@ export interface AppSettings {
    * physical property of the machine rather than a UI preference.
    */
   toneSettleMs: number;
+  /**
+   * Burst pause: stop the run when at least lowConfBurstCount of the last lowConfBurstWindow cards
+   * were unrecognized (low-confidence, signal-conflict or not-a-card). Misses on this rig come in
+   * stretches when something about the setup goes wrong (2026-12-12: 12/40 and 16/40 in two
+   * stretches of a run that was otherwise ~3%), and an unattended run keeps sending sellable cards
+   * to bulk for as long as the stretch lasts. 8 of 12, replayed over 47 past runs, never fires on
+   * the good December runs and fires 4 times on that one. lowConfBurstCount 0 turns it off.
+   */
+  lowConfBurstWindow: number;
+  lowConfBurstCount: number;
 }

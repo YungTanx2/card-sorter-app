@@ -5,6 +5,7 @@ import { getProductCached } from './tcgtracking';
 import { gateFor, prewarmRecognition, rankCapture } from './recognize';
 import { readCardTitle, fuseSignals, OcrTitleMatch, titleBandsFor } from './ocr';
 import { getSettings } from './settings';
+import { makeThumb } from './thumb';
 import { fetchSets, getCandidatesForSets, getPricesForProduct, prewarmSet } from './tcgcsv';
 import { BulkBox, CardRecord, Decision, DecisionReason, EmbeddingMatch, MatchSource, Session, SessionConfig, SessionStatus, TCGCSVPrice } from './types';
 
@@ -93,6 +94,8 @@ export interface SessionSummary {
   keepers: number;
   bulked: number;
   bulkBoxes: number;
+  /** Cards recognition gave up on — see UNRECOGNIZED_REASONS. */
+  lowConfidence: number;
 }
 
 /** Every price-sorter run with the counts the run list shows — see the note in
@@ -107,12 +110,15 @@ export function listSessionSummaries(): SessionSummary[] {
   const keepers = tally("SELECT session_id AS k, COUNT(*) AS n FROM cards WHERE decision = 'keeper' GROUP BY k");
   const bulked = tally("SELECT session_id AS k, COUNT(*) AS n FROM cards WHERE decision = 'bulk' GROUP BY k");
   const boxes = tally('SELECT session_id AS k, COUNT(*) AS n FROM bulk_boxes GROUP BY k');
+  const unrecognized = tally(`SELECT session_id AS k, COUNT(*) AS n FROM cards
+    WHERE reason IN (${UNRECOGNIZED_REASONS.map((r) => `'${r}'`).join(', ')}) GROUP BY k`);
   return listSessions().map((session) => ({
     session,
     total: total.get(session.id) ?? 0,
     keepers: keepers.get(session.id) ?? 0,
     bulked: bulked.get(session.id) ?? 0,
     bulkBoxes: boxes.get(session.id) ?? 0,
+    lowConfidence: unrecognized.get(session.id) ?? 0,
   }));
 }
 
@@ -203,11 +209,24 @@ function currentOrNewBulkBox(session: Session): BulkBox {
 const insertCard = db.prepare(`
   INSERT INTO cards (session_id, seq, product_id, sku_id, name, score, runner_up_score,
     runner_up_product_id, runner_up_name, price_cents, decision, reason, bulk_box_id, scanned_at,
-    match_source, ocr_sim, ocr_raw)
+    match_source, ocr_sim, ocr_raw, thumb_jpeg)
   VALUES (@sessionId, @seq, @productId, @skuId, @name, @score, @runnerUpScore,
     @runnerUpProductId, @runnerUpName, @priceCents, @decision, @reason, @bulkBoxId, @scannedAt,
-    @matchSource, @ocrSim, @ocrRaw)
+    @matchSource, @ocrSim, @ocrRaw, @thumbJpeg)
 `);
+
+/**
+ * The reasons that mean recognition gave up on the card, as opposed to identifying it and finding
+ * it cheap. These are the rows that get a thumbnail (see the cards DDL in db.ts), the rows the run
+ * page counts as "low conf", and the rows its burst pause watches. not-a-card is included: a
+ * stretch of them means the camera is seeing something wrong just as surely as a stretch of
+ * near-ties does.
+ */
+export const UNRECOGNIZED_REASONS: readonly DecisionReason[] = ['low-confidence', 'signal-conflict', 'not-a-card'];
+
+/** Wider than Set Builder's 200px review thumbs: the question asked of these is what was wrong
+ *  with the PHOTO, and glare or blur on a name bar is invisible at 200px. ~15-25 KB each. */
+const EVIDENCE_THUMB_WIDTH = 320;
 const nextSeq = db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 as n FROM cards WHERE session_id = ?');
 
 /** Picks a price for the session's declared variant from TCGCSV's per-printing price list.
@@ -318,14 +337,17 @@ export async function scanCard(sessionId: string, imageBuffer: Buffer): Promise<
   const runnerUpProductId = runnerUp?.productId ?? null;
   const runnerUpName = runnerUp ? candidates.find((c) => c.productId === runnerUp!.productId)?.name ?? null : null;
 
-  const recordBulk = (reason: DecisionReason, productId: number | null, name: string | null, score: number | null, skuId: number | null, priceCents: number | null, matchSource: MatchSource | null = null): ScanCardResult => {
+  const recordBulk = async (reason: DecisionReason, productId: number | null, name: string | null, score: number | null, skuId: number | null, priceCents: number | null, matchSource: MatchSource | null = null): Promise<ScanCardResult> => {
+    // Made BEFORE the box is touched: the only await in this path, so the box increment and the
+    // row insert below still run back to back.
+    const thumbJpeg = UNRECOGNIZED_REASONS.includes(reason) ? await makeThumb(imageBuffer, EVIDENCE_THUMB_WIDTH) : null;
     const box = currentOrNewBulkBox(session);
     incrementBulkBoxCount.run(box.id);
     const info = insertCard.run({
       sessionId, seq, productId, skuId, name, score, runnerUpScore: runnerUp?.score ?? null,
       runnerUpProductId, runnerUpName,
       priceCents, decision: 'bulk', reason, bulkBoxId: box.id, scannedAt,
-      matchSource, ocrSim: ocr?.sim ?? null, ocrRaw: ocr?.raw ?? null,
+      matchSource, ocrSim: ocr?.sim ?? null, ocrRaw: ocr?.raw ?? null, thumbJpeg,
     });
     return { decision: 'bulk', reason, card: getCard(info.lastInsertRowid as number) };
   };
@@ -392,12 +414,26 @@ export async function scanCard(sessionId: string, imageBuffer: Buffer): Promise<
     sessionId, seq, productId: identifiedId, skuId, name,
     score: matchScore, runnerUpScore: runnerUp?.score ?? null, runnerUpProductId, runnerUpName,
     priceCents, decision: 'keeper', reason, bulkBoxId: null, scannedAt,
-    matchSource: fused.source, ocrSim: ocr?.sim ?? null, ocrRaw: ocr?.raw ?? null,
+    matchSource: fused.source, ocrSim: ocr?.sim ?? null, ocrRaw: ocr?.raw ?? null, thumbJpeg: null,
   });
   return { decision: 'keeper', reason, card: getCard(info.lastInsertRowid as number) };
 }
 
-const selectCard = db.prepare('SELECT * FROM cards WHERE id = ?');
+/** Every column but the thumbnail itself, which is served on its own (getCardThumb) so listing a
+ *  400-card run does not drag a few MB of JPEG through JSON. */
+const cardColumns = (p = '') => [
+  'id', 'session_id', 'seq', 'product_id', 'sku_id', 'name', 'score', 'runner_up_score',
+  'runner_up_product_id', 'runner_up_name', 'price_cents', 'decision', 'reason', 'bulk_box_id',
+  'scanned_at', 'match_source', 'ocr_sim', 'ocr_raw',
+].map((c) => p + c).join(', ') + `, (${p}thumb_jpeg IS NOT NULL) AS has_thumb`;
+const CARD_COLUMNS = cardColumns();
+const selectCard = db.prepare(`SELECT ${CARD_COLUMNS} FROM cards WHERE id = ?`);
+const selectCardThumb = db.prepare('SELECT thumb_jpeg FROM cards WHERE id = ?');
+
+export function getCardThumb(id: number): Buffer | null {
+  const row = selectCardThumb.get(id) as { thumb_jpeg: Buffer | null } | undefined;
+  return row?.thumb_jpeg ?? null;
+}
 
 interface CardRow {
   id: number; session_id: string; seq: number; product_id: number | null; sku_id: number | null;
@@ -405,6 +441,7 @@ interface CardRow {
   runner_up_product_id: number | null; runner_up_name: string | null; price_cents: number | null;
   decision: Decision; reason: DecisionReason; bulk_box_id: number | null; scanned_at: number;
   match_source: MatchSource | null; ocr_sim: number | null; ocr_raw: string | null;
+  has_thumb: number;
 }
 
 function toCard(row: CardRow): CardRecord {
@@ -415,6 +452,7 @@ function toCard(row: CardRow): CardRecord {
     priceCents: row.price_cents,
     decision: row.decision, reason: row.reason, bulkBoxId: row.bulk_box_id, scannedAt: row.scanned_at,
     matchSource: row.match_source, ocrSim: row.ocr_sim, ocrRaw: row.ocr_raw,
+    hasThumb: !!row.has_thumb,
   };
 }
 
@@ -423,7 +461,7 @@ function getCard(id: number): CardRecord {
 }
 
 export function getCardsForSession(sessionId: string): CardRecord[] {
-  const rows = db.prepare('SELECT * FROM cards WHERE session_id = ? ORDER BY seq').all(sessionId) as CardRow[];
+  const rows = db.prepare(`SELECT ${CARD_COLUMNS} FROM cards WHERE session_id = ? ORDER BY seq`).all(sessionId) as CardRow[];
   return rows.map(toCard);
 }
 
@@ -444,7 +482,7 @@ export interface SearchResult {
 
 export function searchBulkCards(query: string): SearchResult[] {
   const rows = db.prepare(`
-    SELECT c.*, s.game_name as session_game_name, b.label as bulk_box_label
+    SELECT ${cardColumns('c.')}, s.game_name as session_game_name, b.label as bulk_box_label
     FROM cards c
     JOIN sessions s ON s.id = c.session_id
     LEFT JOIN bulk_boxes b ON b.id = c.bulk_box_id
