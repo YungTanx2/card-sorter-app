@@ -1,6 +1,6 @@
 import crypto from 'crypto';
-import sharp from 'sharp';
 import { db } from './db';
+import { makeThumb } from './thumb';
 import { StallError } from './errors';
 import { gateFor, prewarmRecognition, rankCapture } from './recognize';
 import { readCardTitle, fuseSignals, OcrTitleMatch, titleBandsFor } from './ocr';
@@ -529,17 +529,6 @@ function getGoalCard(id: number): GoalCard {
   return toGoalCard(selectGoalCard.get(id) as GoalCardRow);
 }
 
-/** Small enough to keep hundreds of runs in SQLite, large enough to compare against a 200x280
- *  TCGCSV reference image side by side in the review strip. */
-async function makeThumb(imageBuffer: Buffer): Promise<Buffer | null> {
-  try {
-    return await sharp(imageBuffer).resize({ width: 200, withoutEnlargement: true }).jpeg({ quality: 70 }).toBuffer();
-  } catch (err) {
-    // A thumbnail is a review aid, not part of the routing decision — never fail a scan over it.
-    console.warn('[goals] thumbnail generation failed:', err instanceof Error ? err.message : err);
-    return null;
-  }
-}
 
 export interface ScanGoalCardResult {
   outcome: GoalOutcome;

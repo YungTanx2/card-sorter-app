@@ -149,7 +149,12 @@ db.exec(`
     decision         TEXT NOT NULL,
     reason           TEXT NOT NULL,
     bulk_box_id      INTEGER REFERENCES bulk_boxes(id),
-    scanned_at       INTEGER NOT NULL
+    scanned_at       INTEGER NOT NULL,
+    -- A small copy of the capture, stored ONLY for cards recognition gave up on (low-confidence,
+    -- signal-conflict, not-a-card). A price run otherwise keeps no image at all, so a run whose
+    -- misses came in bursts (2026-12-12: 57 of 366, clustered in two stretches) left nothing to
+    -- show whether the light, the focus or the card's landing was to blame.
+    thumb_jpeg       BLOB
   );
 
   CREATE INDEX IF NOT EXISTS idx_cards_session ON cards(session_id);
@@ -335,6 +340,9 @@ addColumn('cards', 'ocr_raw', 'TEXT');
 addColumn('goal_cards', 'match_source', 'TEXT');
 addColumn('goal_cards', 'ocr_sim', 'REAL');
 addColumn('goal_cards', 'ocr_raw', 'TEXT');
+
+// Low-confidence evidence for price runs — see the cards DDL above.
+addColumn('cards', 'thumb_jpeg', 'BLOB');
 
 /**
  * embedding_cache: product_id PRIMARY KEY -> (product_id, model_id, variant) PRIMARY KEY.

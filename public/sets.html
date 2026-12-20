@@ -106,6 +106,10 @@
   .counter { flex: 1; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 0.7rem; text-align: center; }
   .counter .n { font-size: 1.4rem; font-weight: 700; }
   .counter .l { font-size: 0.72rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+  /* Low-confidence tile: the % sits under the label; amber past 10% run-wide (lowconf.js). */
+  .counter.lowconf .pct { font-size: 0.72rem; color: var(--muted); }
+  .counter.lowconf.warn { border-color: var(--yellow); background: rgba(234,179,8,0.12); }
+  .counter.lowconf.warn .n, .counter.lowconf.warn .pct { color: var(--yellow); }
 
   .last-card { margin-top: 0.9rem; padding: 0.7rem; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; font-size: 0.85rem; }
   .last-card .thumb-row { display: flex; gap: 0.7rem; align-items: flex-start; }
@@ -395,6 +399,7 @@
         <div class="counter"><div class="n" id="count-total">0</div><div class="l">Cards</div></div>
         <div class="counter"><div class="n" id="count-needed">0</div><div class="l">Needed</div></div>
         <div class="counter"><div class="n" id="count-extra">0</div><div class="l">Extra</div></div>
+        <div class="counter lowconf" id="count-low-tile"><div class="n" id="count-low">0</div><div class="l">Low conf</div><div class="pct" id="count-low-pct"></div></div>
         <div class="counter"><div class="n" id="count-filled">0</div><div class="l">Slots filled</div></div>
       </div>
 
@@ -436,7 +441,9 @@
         <div class="counter"><div class="n" id="done-total">0</div><div class="l">Cards</div></div>
         <div class="counter"><div class="n" id="done-needed">0</div><div class="l">Needed</div></div>
         <div class="counter"><div class="n" id="done-extra">0</div><div class="l">Extra</div></div>
+        <div class="counter lowconf" id="done-low-tile"><div class="n" id="done-low">0</div><div class="l">Low conf</div><div class="pct" id="done-low-pct"></div></div>
       </div>
+      <p class="hint"><a id="done-lowconf-link" href="#" hidden>See when the low-confidence cards happened</a></p>
 
       <h2 style="margin-top:1.5rem;">Filing list</h2>
       <p class="hint">The needed pile in the order the machine dropped it — pick the stack up and work top to bottom. No sorting, no reading card numbers.</p>
@@ -492,6 +499,7 @@
 <script src="/audio.js"></script>
 <script src="/x1pro-ble.js"></script>
 <script src="/x1pro-run.js"></script>
+<script src="/lowconf.js"></script>
 <script>
 (function () {
   'use strict';
@@ -537,6 +545,14 @@
   let rarityCounts = null;    // rarity -> slot count for the selected sets, for the create preview
   let thumb = null;
   let counts = { total: 0, needed: 0, extra: 0 };
+  /** Low-confidence counter + burst pause for the run in progress (lowconf.js). */
+  let lowWatch = new LowConf.BurstWatch({ window: 0, count: 0 });
+  /** The done view's tile + link, from whichever watch describes the run being shown. */
+  function renderDoneLow(watch) {
+    LowConf.renderCounter(watch, $('done-low'), $('done-low-tile'), $('done-low-pct'));
+    $('done-lowconf-link').hidden = watch.low === 0;
+    $('done-lowconf-link').href = '/lowconf.html?goalSession=' + goalSession.id;
+  }
   let binderPage = 1;
 
   // ── router ───────────────────────────────────────────────────
@@ -879,6 +895,8 @@
       needed: cards.filter((c) => c.outcome === 'needed').length,
       extra: cards.filter((c) => c.outcome === 'extra').length,
     };
+    const past = new LowConf.BurstWatch({ window: 0, count: 0 });
+    cards.forEach((c) => past.record(c.reason));
     $('run-setup').hidden = true;
     $('run-live').hidden = true;
     $('run-done').hidden = false;
@@ -886,6 +904,7 @@
     $('done-total').textContent = counts.total;
     $('done-needed').textContent = counts.needed;
     $('done-extra').textContent = counts.extra;
+    renderDoneLow(past);
     await refreshGoalProgress();
     await renderFilingList();
     await renderReviewStrip();
@@ -954,6 +973,7 @@
     }
 
     counts = { total: 0, needed: 0, extra: 0 };
+    lowWatch = new LowConf.BurstWatch({ window: appSettings.lowConfBurstWindow, count: appSettings.lowConfBurstCount });
     $('results-list').innerHTML = '';
     $('last-card').hidden = true;
     $('run-setup').hidden = true;
@@ -1031,18 +1051,23 @@
         thumb.show(blob);
         const result = await postScan(blob, info);
         $('stall-banner').hidden = true;
-        recordResult(result);
+        const burst = recordResult(result);
         const needed = result.outcome === 'needed';
         setBanner(result.outcome, needed ? 'NEEDED' : 'EXTRA');
         // The set closed with this card: route it, THEN finish — never strand a held card.
-        return { routeId: needed ? ROUTE.ACCEPT : ROUTE.REJECT, last: !!result.goalComplete };
+        // pauseAfter: route this card (already recorded), then pause before the next feed.
+        return {
+          routeId: needed ? ROUTE.ACCEPT : ROUTE.REJECT,
+          last: !!result.goalComplete,
+          pauseAfter: burst && !result.goalComplete ? lowWatch.message() : undefined,
+        };
       },
       onPause: (err) => {
-        setBanner('stalled', 'PAUSED');
+        setBanner('stalled', err.afterRoute ? 'PAUSED — LOW CONFIDENCE' : 'PAUSED');
         ToneEmitter.alert();
         $('retry-scan-btn').textContent = 'Resume';
         $('stall-banner').hidden = false;
-        $('stall-banner').querySelector('p').textContent =
+        $('stall-banner').querySelector('p').textContent = err.afterRoute ? 'Paused: ' + err.message :
           'Paused: ' + err.message + '. If a card is held under the camera it stays there — Resume re-photographs it and carries on.';
       },
     });
@@ -1071,11 +1096,18 @@
       const result = await postScan(blob, meta);
       $('stall-banner').hidden = true;
       await ToneEmitter.emit(result.outcome);
-      recordResult(result);
+      const burst = recordResult(result);
       // The set closed with this card. Emitting its tone above already routed it, so stopping
       // here strands nothing — but the ORDER matters: stop before the tone and the machine is
       // left holding a card it was never told where to put.
       if (result.goalComplete) { await finishRun('complete'); return; }
+      if (burst) {
+        // This card is routed and the next not yet scanned — see index.html's identical branch.
+        rig.stall('low-confidence-burst');   // fires onStall -> showStall
+        ToneEmitter.alert();
+        $('stall-banner').querySelector('p').textContent = 'Paused: ' + lowWatch.message();
+        return;
+      }
       rig.rearm();
       setBanner('armed', 'ARMED');
     } catch (err) {
@@ -1096,6 +1128,12 @@
    */
   function showStall(reason) {
     const unsettled = reason === 'unsettled';
+    if (reason === 'low-confidence-burst') {
+      setBanner('stalled', 'PAUSED — LOW CONFIDENCE');
+      $('stall-banner').hidden = false;
+      $('retry-scan-btn').textContent = 'Resume';
+      return;
+    }
     setBanner('stalled', unsettled ? 'NOT SETTLED' : 'STALLED');
     $('stall-banner').hidden = false;
     $('retry-scan-btn').textContent = unsettled ? 'Try again' : 'Retry scan';
@@ -1116,7 +1154,9 @@
     }
     if (!rig) return;
     // No image was taken, so there is nothing to re-post — go back to watching this card settle.
-    if (rig.stallReason === 'unsettled') {
+    // A burst pause is the same: the last card was scanned AND routed, and the machine is now
+    // holding the next one in frame. Re-posting lastBlob would scan the previous card twice.
+    if (rig.stallReason === 'unsettled' || rig.stallReason === 'low-confidence-burst') {
       $('stall-banner').hidden = true;
       setBanner('armed', 'ARMED');
       rig.resumeCapture();
@@ -1136,9 +1176,11 @@
     'low-confidence': 'not confident — left in extras',
   };
 
+  /** Returns true when this card completes a low-confidence burst (see lowconf.js). */
   function recordResult(result) {
     counts.total++;
     counts[result.outcome]++;
+    const burst = lowWatch.record(result.reason);
     if (result.filledSlots != null) liveFilled = result.filledSlots;
     updateCounters();
 
@@ -1161,6 +1203,7 @@
       `<span>${esc(card.name || '(unrecognized)')}${card.number ? ' <span class="hint">' + esc(card.number) + '</span>' : ''}</span>` +
       `<span class="tag ${result.outcome}">${esc(result.outcome)}</span>`;
     $('results-list').prepend(li);
+    return burst;
   }
 
   function updateCounters() {
@@ -1168,6 +1211,7 @@
     $('count-needed').textContent = counts.needed;
     $('count-extra').textContent = counts.extra;
     $('count-filled').textContent = liveFilled != null ? liveFilled : '—';
+    LowConf.renderCounter(lowWatch, $('count-low'), $('count-low-tile'), $('count-low-pct'));
   }
 
   $('finish-run-btn').addEventListener('click', () => finishRun('manual'));
@@ -1203,6 +1247,7 @@
     $('done-total').textContent = counts.total;
     $('done-needed').textContent = counts.needed;
     $('done-extra').textContent = counts.extra;
+    renderDoneLow(lowWatch);
 
     await refreshGoalProgress();
     await renderFilingList();

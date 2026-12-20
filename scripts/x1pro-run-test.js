@@ -227,6 +227,32 @@ function runUntil(driver, event) {
     await d.stop();
   });
 
+  await test('pauseAfter routes the card, pauses with nothing held, and resume feeds the NEXT card', async () => {
+    const m = new FakeMachine(['bulk', 'bulk', 'keeper']);
+    const seen = [];
+    const d = new X1ProRunDriver({
+      conn: m,
+      onCardHeld: async () => {
+        seen.push(m.cards[0]);
+        return seen.length === 2 ? { routeId: ROUTE.REJECT, pauseAfter: '8 of the last 12 were low-confidence' } : ROUTE.REJECT;
+      },
+    });
+    const paused = runUntil(d, 'pause');
+    await d.start();
+    const err = await paused;
+    assert.match(err.message, /low-confidence/);
+    assert.strictEqual(err.afterRoute, true, 'page can tell this pause apart from a held-card pause');
+    assert.strictEqual(m.s.counters.routed, 2, 'the pausing card was routed before the pause');
+    assert.strictEqual(m.sent.filter((c) => c.name === 'cycle.feed').length, 2, 'no feed after the pause');
+    assert.strictEqual(d.held, null, 'nothing held');
+    const done = runUntil(d, 'empty');
+    await d.resume();
+    assert.strictEqual(await done, 'empty');
+    assert.strictEqual(seen.length, 3, 'each card photographed exactly once (no re-scan of the pausing card)');
+    assert.strictEqual(m.s.counters.routed, 3);
+    await d.stop();
+  });
+
   await test('motion override: applied to this batch only, saved profile untouched', async () => {
     const m = new FakeMachine(['bulk']);
     const d = new X1ProRunDriver({ conn: m, motionOverride: { feed_speed: 60 }, onCardHeld: async () => ROUTE.REJECT });

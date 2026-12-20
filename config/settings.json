@@ -38,6 +38,8 @@
   "toneAcceptMs": 600,
   "toneRejectMs": 600,
   "toneSettleMs": 1000,
+  "lowConfBurstWindow": 12,
+  "lowConfBurstCount": 8,
   "synthAcceptHz": 659.25,
   "synthAcceptGain": 0.42,
   "synthRejectHz": 392,

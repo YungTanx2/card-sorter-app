@@ -128,6 +128,10 @@
   .counter { flex: 1; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 0.7rem; text-align: center; }
   .counter .n { font-size: 1.4rem; font-weight: 700; }
   .counter .l { font-size: 0.72rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+  /* Low-confidence tile: the % sits under the label; amber past 10% run-wide (lowconf.js). */
+  .counter.lowconf .pct { font-size: 0.72rem; color: var(--muted); }
+  .counter.lowconf.warn { border-color: var(--yellow); background: rgba(234,179,8,0.12); }
+  .counter.lowconf.warn .n, .counter.lowconf.warn .pct { color: var(--yellow); }
 
   .last-card { margin-top: 0.9rem; padding: 0.7rem; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; font-size: 0.85rem; }
   .last-card .name { font-weight: 600; }
@@ -366,6 +370,7 @@
       <div class="counter"><div class="n" id="count-total">0</div><div class="l">Cards</div></div>
       <div class="counter"><div class="n" id="count-keeper">0</div><div class="l">Keepers</div></div>
       <div class="counter"><div class="n" id="count-bulk">0</div><div class="l">Bulk</div></div>
+      <div class="counter lowconf" id="count-low-tile"><div class="n" id="count-low">0</div><div class="l">Low conf</div><div class="pct" id="count-low-pct"></div></div>
       <div class="counter"><div class="n" id="box-label">—</div><div class="l">Bulk box</div></div>
     </div>
 
@@ -403,10 +408,12 @@
       <div class="counter"><div class="n" id="summary-total">0</div><div class="l">Cards</div></div>
       <div class="counter"><div class="n" id="summary-keeper">0</div><div class="l">Keepers</div></div>
       <div class="counter"><div class="n" id="summary-bulk">0</div><div class="l">Bulk</div></div>
+      <div class="counter lowconf" id="summary-low-tile"><div class="n" id="summary-low">0</div><div class="l">Low conf</div><div class="pct" id="summary-low-pct"></div></div>
     </div>
     <div class="csv-links">
       <a id="export-link" href="#">Download keepers.csv</a>
       <a id="manifest-link" href="#">Download manifest.csv</a>
+      <a id="lowconf-link" href="#" hidden>See low-confidence cards</a>
     </div>
     <p class="hint">manifest.csv has every card + score + runner-up score — use it to set Min score / Min gap before your next run.</p>
     <div id="excluded-warning" class="error-box" hidden></div>
@@ -521,6 +528,7 @@
 <script src="/audio.js"></script>
 <script src="/x1pro-ble.js"></script>
 <script src="/x1pro-run.js"></script>
+<script src="/lowconf.js"></script>
 <script>
 (function () {
   'use strict';
@@ -561,6 +569,8 @@
   let appSettings = null;
   let session = null; // { id, gameId, gameName, setIds, variant, condition, thresholdCents, location, ... }
   let counts = { total: 0, keeper: 0, bulk: 0 };
+  /** Low-confidence counter + burst pause for the run in progress (lowconf.js). */
+  let lowWatch = new LowConf.BurstWatch({ window: 0, count: 0 });
   let currentBoxLabel = '—';
   let rig = null; // CaptureRig — owns the crop, the frame-diff loop and the capture encoding
   let lastCaptureMeta = null; // { drift, spanMs } from the confirmation gate, for the readout
@@ -838,6 +848,7 @@
       session = await api('/api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       sessionStorage.setItem('cardSorterSessionId', session.id);
       counts = { total: 0, keeper: 0, bulk: 0 };
+      lowWatch = new LowConf.BurstWatch({ window: appSettings.lowConfBurstWindow, count: appSettings.lowConfBurstCount });
       showView('run');
       await startRun();
     } catch (err) {
@@ -1311,20 +1322,22 @@
         thumb.show(blob);
         const result = await postScan(blob);
         $('stall-banner').hidden = true;
-        recordResult(result);
+        const burst = recordResult(result);
         const keeper = result.decision === 'keeper';
         setBanner(result.decision, keeper ? 'KEEPER' : 'BULK');
         const routeId = keeper ? ROUTE.ACCEPT : ROUTE.REJECT;
         // last:true makes the driver route this card and then stop instead of feeding another.
-        return keeperLimitReached() ? { routeId, last: true } : routeId;
+        if (keeperLimitReached()) return { routeId, last: true };
+        // pauseAfter: route this card (it is already recorded), then pause before the next feed.
+        return burst ? { routeId, pauseAfter: lowWatch.message() } : routeId;
       },
       onLastRouted: () => finishRun('keeper-limit'),
       onPause: (err) => {
-        setBanner('stalled', 'PAUSED');
+        setBanner('stalled', err.afterRoute ? 'PAUSED — LOW CONFIDENCE' : 'PAUSED');
         ToneEmitter.alert();
         $('retry-scan-btn').textContent = 'Resume';
         $('stall-banner').hidden = false;
-        $('stall-banner').querySelector('p').textContent =
+        $('stall-banner').querySelector('p').textContent = err.afterRoute ? 'Paused: ' + err.message :
           'Paused: ' + err.message + '. If a card is held under the camera it stays there — Resume re-photographs it and carries on.';
       },
     });
@@ -1346,9 +1359,16 @@
       const result = await postScan(blob);
       $('stall-banner').hidden = true;
       await ToneEmitter.emit(result.decision);
-      recordResult(result);
+      const burst = recordResult(result);
       // The tone above already sent this card to its pile; stop before arming for the next one.
       if (keeperLimitReached()) { await finishRun('keeper-limit'); return; }
+      if (burst) {
+        // Same moment as the keeper limit: this card is routed, the next is not yet scanned.
+        rig.stall('low-confidence-burst');   // fires onStall -> showStall
+        ToneEmitter.alert();
+        $('stall-banner').querySelector('p').textContent = 'Paused: ' + lowWatch.message();
+        return;
+      }
       rig.rearm();
       setBanner('armed', 'ARMED');
     } catch (err) {
@@ -1369,6 +1389,12 @@
    */
   function showStall(reason) {
     const unsettled = reason === 'unsettled';
+    if (reason === 'low-confidence-burst') {
+      setBanner('stalled', 'PAUSED — LOW CONFIDENCE');
+      $('stall-banner').hidden = false;
+      $('retry-scan-btn').textContent = 'Resume';
+      return;
+    }
     setBanner('stalled', unsettled ? 'NOT SETTLED' : 'STALLED');
     $('stall-banner').hidden = false;
     $('retry-scan-btn').textContent = unsettled ? 'Try again' : 'Retry scan';
@@ -1389,7 +1415,10 @@
     }
     if (!rig) return;
     // No image was taken, so there is nothing to re-post — go back to watching this card settle.
-    if (rig.stallReason === 'unsettled') {
+    // A burst pause is the same: the last card was scanned AND routed, and by now the machine has
+    // fed the next one and is holding it, already in frame. Re-posting lastBlob would scan the
+    // previous card twice.
+    if (rig.stallReason === 'unsettled' || rig.stallReason === 'low-confidence-burst') {
       $('stall-banner').hidden = true;
       setBanner('armed', 'ARMED');
       rig.resumeCapture();
@@ -1401,9 +1430,11 @@
     await submitScan(rig.lastBlob);
   });
 
+  /** Returns true when this card completes a low-confidence burst (see lowconf.js). */
   function recordResult(result) {
     counts.total++;
     counts[result.decision]++;
+    const burst = lowWatch.record(result.reason);
     updateCounters();
 
     const card = result.card;
@@ -1422,6 +1453,7 @@
     const li = document.createElement('li');
     li.innerHTML = `<span>${card.name || '(unrecognized)'}</span><span class="tag ${result.decision}">${result.decision}</span>`;
     $('results-list').prepend(li);
+    return burst;
   }
 
   function updateCounters() {
@@ -1429,6 +1461,7 @@
     $('count-keeper').textContent = maxKeepers != null ? counts.keeper + '/' + maxKeepers : counts.keeper;
     $('count-bulk').textContent = counts.bulk;
     $('box-label').textContent = currentBoxLabel;
+    LowConf.renderCounter(lowWatch, $('count-low'), $('count-low-tile'), $('count-low-pct'));
   }
 
   $('new-box-btn').addEventListener('click', async () => {
@@ -1454,6 +1487,9 @@
     $('summary-total').textContent = counts.total;
     $('summary-keeper').textContent = counts.keeper;
     $('summary-bulk').textContent = counts.bulk;
+    LowConf.renderCounter(lowWatch, $('summary-low'), $('summary-low-tile'), $('summary-low-pct'));
+    $('lowconf-link').hidden = lowWatch.low === 0;
+    $('lowconf-link').href = '/lowconf.html?session=' + session.id;
     $('export-link').href = '/api/session/' + session.id + '/export.csv';
     $('manifest-link').href = '/api/session/' + session.id + '/manifest.csv';
     showView('summary');
@@ -1534,6 +1570,10 @@
         options: ['Near Mint', 'Lightly Played', 'Moderately Played', 'Heavily Played', 'Damaged'] },
       { key: 'hopperEmptyTimeoutMs', label: 'Hopper empty after', type: 'number', unit: 's', scale: 0.001, min: 1, step: 1,
         help: 'No card for this long ends the run. Shared by both games.' },
+      { key: 'lowConfBurstCount', label: 'Pause after low-confidence cards', type: 'number', min: 0, step: 1,
+        help: 'Pause the run when this many of the recent cards (next setting) were low-confidence. Misses that bunch together usually mean the light, focus or landing changed. 0 turns the pause off. Shared by both games.' },
+      { key: 'lowConfBurstWindow', label: '…out of the last', type: 'number', unit: 'cards', min: 1, step: 1,
+        help: '8 out of 12 would never have paused the good December runs, and would have paused the bad Dec 12 run 4 times.' },
     ] },
     { group: 'Sound', fields: [
       { key: 'soundEnabled', label: 'Sound cues', type: 'toggle' },
